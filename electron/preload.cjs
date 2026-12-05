@@ -46,6 +46,8 @@ contextBridge.exposeInMainWorld('tabelloneApp', {
   // Tracce audio: la playlist tiene i percorsi dei file, non una copia
   filePath: (file) => webUtils.getPathForFile(file),
   checkFiles: (paths) => ipcRenderer.invoke('music:check', paths),
+  // CD come sorgente della musica (solo Windows)
+  cdScan: () => ipcRenderer.invoke('cd:scan'),
 
   // Aggiornamento del programma dalle release su GitHub
   getUpdateState: () => ipcRenderer.invoke('update:state'),

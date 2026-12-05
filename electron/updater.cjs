@@ -15,6 +15,12 @@ const { app } = require('electron')
 
 const FIRST_CHECK_MS = 1_000
 const CHECK_EVERY_MS = 6 * 60 * 60 * 1000
+/**
+ * Un Wi-Fi collegato ma senza internet (o con pagina di accesso) può lasciare la
+ * richiesta appesa a lungo: dopo questo tempo il controllo si considera fallito
+ * (rete assente) e il programma riprova al giro successivo.
+ */
+const CHECK_TIMEOUT_MS = 30_000
 
 /**
  * @typedef {'unsupported' | 'idle' | 'checking' | 'none' | 'available' | 'downloading' | 'installing' | 'error'} UpdateStatus
@@ -30,6 +36,22 @@ const CHECK_EVERY_MS = 6 * 60 * 60 * 1000
  *   checkedAt?: number,
  * }} UpdateState
  */
+
+/**
+ * Rifiuta con ETIMEDOUT se la promessa non finisce in tempo.
+ * @template T
+ * @param {Promise<T>} promise
+ * @param {number} ms
+ * @returns {Promise<T>}
+ */
+function withTimeout(promise, ms) {
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let timer
+  const timeout = new Promise((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error('ETIMEDOUT: nessuna risposta dal server')), ms)
+  })
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer))
+}
 
 /**
  * Tipo di errore, per un messaggio comprensibile nella console.
@@ -123,7 +145,7 @@ function createUpdater({ send, beforeInstall, enabled }) {
     const keepVersion = state.status === 'available' ? state.version : undefined
     set({ status: 'checking', error: undefined, detail: undefined })
     try {
-      const result = await load().checkForUpdates()
+      const result = await withTimeout(load().checkForUpdates(), CHECK_TIMEOUT_MS)
       if (result?.isUpdateAvailable) {
         set(
           { status: 'available', version: result.updateInfo.version, checkedAt: Date.now() },
@@ -177,4 +199,4 @@ function createUpdater({ send, beforeInstall, enabled }) {
   return { start, check, install, getState: () => state }
 }
 
-module.exports = { createUpdater, errorKind, localFeed, shortDetail }
+module.exports = { createUpdater, errorKind, localFeed, shortDetail, withTimeout }

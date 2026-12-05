@@ -36,6 +36,19 @@ export type UpdateStatus =
   | 'installing'
   | 'error'
 
+/** Esito della ricerca di un CD (vedi electron/cd.cjs). */
+export type CdScan =
+  | {
+      state: 'ok'
+      drive: string
+      /** `audio`: CD musicale; `data`: file audio su un disco dati (MP3). */
+      kind: 'audio' | 'data'
+      /** Cambia se il disco cambia. */
+      signature: string
+      tracks: { n: number; name: string; seconds: number; path?: string }[]
+    }
+  | { state: 'unsupported' | 'noDrive' | 'none' | 'unreadable' }
+
 /** Stato dell'aggiornamento del programma (vedi electron/updater.cjs). */
 export interface UpdateState {
   status: UpdateStatus
@@ -84,6 +97,8 @@ export interface DesktopApi {
   filePath(file: File): string
   /** Per ogni percorso, se il file si può leggere in questo momento. */
   checkFiles(paths: string[]): Promise<boolean[]>
+  /** Cosa c'è nel lettore CD: un disco con musica (con le tracce) oppure no. */
+  cdScan?(): Promise<CdScan>
   getUpdateState(): Promise<UpdateState>
   checkForUpdate(): Promise<UpdateState>
   /** Scarica la versione nuova, chiude il programma, la installa e lo riapre. */

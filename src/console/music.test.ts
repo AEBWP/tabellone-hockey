@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { apply, createGame, deriveView, type Command, type GameState } from '../engine'
 import {
+  cdPlaylist,
   cleanMusicSettings,
+  isCdTrackId,
   isAudioFile,
   musicEvent,
   PAUSE_DELAY_MS,
@@ -217,5 +219,53 @@ describe('file e impostazioni', () => {
     expect(clean.tracks).toEqual([{ id: 'a', name: 'a.mp3', path: null, seconds: 0 }])
     expect(clean.played).toEqual(['a'])
     expect(cleanMusicSettings(null).enabled).toBe(true)
+  })
+})
+
+describe('playlist temporanea dal CD', () => {
+  it('CD audio: tracce con indirizzo proprio, senza file', () => {
+    const list = cdPlaylist(
+      {
+        state: 'ok',
+        drive: 'E',
+        kind: 'audio',
+        signature: 'x',
+        tracks: [
+          { n: 1, name: '', seconds: 200 },
+          { n: 2, name: '', seconds: 180 },
+        ],
+      },
+      (n) => `Traccia ${n}`,
+    )
+    expect(list.map((t) => t.name)).toEqual(['Traccia 1', 'Traccia 2'])
+    expect(list[1]).toMatchObject({
+      id: 'cd:E:2',
+      path: null,
+      url: 'tabellone-audio://cd/E/2',
+      seconds: 180,
+    })
+    expect(list.every((t) => isCdTrackId(t.id))).toBe(true)
+  })
+
+  it('CD dati: file normali del disco', () => {
+    const list = cdPlaylist(
+      {
+        state: 'ok',
+        drive: 'D',
+        kind: 'data',
+        signature: 'y',
+        tracks: [{ n: 1, name: 'a.mp3', seconds: 0, path: 'D:\\a.mp3' }],
+      },
+      (n) => `Traccia ${n}`,
+    )
+    expect(list).toEqual([{ id: 'cd:D:1', name: 'a.mp3', path: 'D:\\a.mp3', seconds: 0 }])
+  })
+
+  it('le tracce del CD non finiscono mai nelle impostazioni salvate', () => {
+    const saved = cleanMusicSettings({
+      tracks: [{ id: 'cd:E:1', name: 'x', path: null, url: 'u' }],
+    })
+    expect(saved.tracks[0]).not.toHaveProperty('url')
+    expect(isCdTrackId('abc')).toBe(false)
   })
 })
