@@ -205,14 +205,17 @@ function audioTrackNumbers(names) {
 
 /** @type {string[] | null} */
 let drivesCache = null
+let drivesAt = 0
+/** Dopo questo tempo l'elenco dei lettori si rilegge: uno USB si può collegare dopo. */
+const DRIVES_TTL_MS = 15_000
 /** Indice dell'ultimo CD audio letto, per lettera: serve a far partire le tracce. */
 const tocCache = new Map()
 /** Elenco dei file dell'ultimo CD dati, per non rileggere il disco a ogni controllo. */
 const dataCache = new Map()
 
-/** Lettere dei lettori CD/DVD (una volta sola: cambiano di rado). */
-async function findDrives(refresh = false) {
-  if (drivesCache && !refresh) return drivesCache
+/** Lettere dei lettori CD/DVD, ricordate per poco per non avviare PowerShell a ogni controllo. */
+async function findDrives() {
+  if (drivesCache && Date.now() - drivesAt < DRIVES_TTL_MS) return drivesCache
   try {
     const script = `[System.IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -eq 'CDRom' } | ForEach-Object { $_.Name.Substring(0,1) }`
     const out = await new Promise((resolve, reject) => {
@@ -240,6 +243,7 @@ async function findDrives(refresh = false) {
   } catch {
     drivesCache = []
   }
+  drivesAt = Date.now()
   return drivesCache
 }
 
