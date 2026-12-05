@@ -276,6 +276,8 @@ function showSplash() {
 }
 
 function closeSplash() {
+  // Il controllo aggiornamenti parte solo ora che il programma è già utilizzabile.
+  updater.start()
   if (splashWin && !splashWin.isDestroyed()) splashWin.close()
 }
 
@@ -868,9 +870,9 @@ if (!app.requestSingleInstanceLock()) {
       if (resolved) startMain(resolved)
       else openSetup()
     }
-    // Subito, senza aspettare la scelta degli schermi: la console legge l'esito
-    // appena si apre.
-    updater.start()
+    // Il controllo aggiornamenti parte da closeSplash(), a finestra visibile.
+    // Rete di sicurezza: parte comunque, se la prima finestra tardasse.
+    setTimeout(() => updater.start(), 30_000)
   })
 
   app.on('before-quit', () => {
