@@ -32,6 +32,7 @@ const {
   withIdentities,
 } = require('./screens.cjs')
 const { createUpdater } = require('./updater.cjs')
+const cd = require('./cd.cjs')
 
 const DIST = path.join(__dirname, '..', 'dist')
 // In sviluppo si può puntare al server di Vite: TABELLONE_DEV_URL=http://localhost:5173/
@@ -750,6 +751,9 @@ function registerIpc() {
     if (confirmed) quitApp()
   })
 
+  // CD nel lettore: c'è un disco con musica, e quali tracce.
+  ipcMain.handle('cd:scan', () => cd.scan().catch(() => ({ state: 'unreadable' })))
+
   // Quali file della playlist ci sono ancora (chiavette e cartelle possono sparire).
   ipcMain.handle('music:check', (_event, files) =>
     Promise.all(
@@ -803,7 +807,13 @@ const isAudioPath = (file) =>
 
 function registerProtocol() {
   protocol.handle('tabellone-audio', (request) => {
-    const file = decodeURIComponent(new URL(request.url).pathname.slice(1))
+    const url = new URL(request.url)
+    // Traccia di un CD audio: tabellone-audio://cd/<lettera>/<numero>
+    if (url.hostname === 'cd') {
+      const [drive, number] = url.pathname.slice(1).split('/')
+      return cd.trackResponse(String(drive).toUpperCase(), Number(number))
+    }
+    const file = decodeURIComponent(url.pathname.slice(1))
     if (!isAudioPath(file)) return new Response('Non trovato', { status: 404 })
     // L'intestazione Range serve a far avanzare il file poco alla volta.
     return net.fetch(pathToFileURL(file).toString(), { headers: request.headers })

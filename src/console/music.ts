@@ -1,3 +1,4 @@
+import type { CdScan } from '../shared/desktop'
 import type { SoundSnapshot } from './sound-events'
 
 /** Musica negli intervalli: le decisioni, separate dalla riproduzione vera e propria. */
@@ -8,6 +9,8 @@ export interface MusicTrack {
   /** Dove sta il file sul disco. Il programma tiene solo questo riferimento, non una copia. */
   path: string | null
   seconds: number
+  /** Indirizzo da suonare al posto del file (tracce di un CD audio). Solo in memoria. */
+  url?: string
 }
 
 export interface MusicSettings {
@@ -126,3 +129,32 @@ export function cleanMusicSettings(raw: unknown): MusicSettings {
       : [],
   }
 }
+
+/**
+ * Le tracce di un CD come playlist temporanea. Mai salvata: sparisce con il disco.
+ * @param trackName nome delle tracce di un CD audio, che non hanno un titolo
+ */
+export function cdPlaylist(
+  scan: Extract<CdScan, { state: 'ok' }>,
+  trackName: (n: number) => string,
+): MusicTrack[] {
+  return scan.tracks.map((track) =>
+    scan.kind === 'audio'
+      ? {
+          id: `cd:${scan.drive}:${track.n}`,
+          name: trackName(track.n),
+          path: null,
+          seconds: track.seconds,
+          url: `tabellone-audio://cd/${scan.drive}/${track.n}`,
+        }
+      : {
+          id: `cd:${scan.drive}:${track.n}`,
+          name: track.name,
+          path: track.path ?? null,
+          seconds: track.seconds,
+        },
+  )
+}
+
+/** Le tracce del CD hanno l'id che comincia così: non vanno mai confuse con la playlist locale. */
+export const isCdTrackId = (id: string): boolean => id.startsWith('cd:')

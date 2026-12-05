@@ -1,8 +1,11 @@
-import { desktop } from '../shared/desktop'
+import { desktop, type CdScan } from '../shared/desktop'
+import { t } from '../i18n/ui.svelte'
 import { audio } from './audio.svelte'
 import { clearTracks, deleteTrack, loadTrack, saveTrack } from './track-store'
 import {
+  cdPlaylist,
   cleanMusicSettings,
+  isCdTrackId,
   isAudioFile,
   PAUSE_DELAY_MS,
   pickNext,
@@ -27,6 +30,11 @@ const FADE_IN_MS = 1_500
 const QUICK_STOP_MS = 150
 /** Una sirena registrata può durare molto: la musica non aspetta più di così. */
 const MAX_WAIT_MS = 8_000
+/** Ogni quanto si guarda se il CD c'è ancora (o se ne è arrivato uno). */
+const CD_POLL_MS = 4_000
+
+/** `off`: playlist locale. `waiting`: scelto il CD, disco non ancora pronto. `active`: suonano le tracce del CD. */
+export type CdMode = 'off' | 'waiting' | 'active'
 
 type SinkAudio = HTMLAudioElement & { setSinkId?: (id: string) => Promise<void> }
 
@@ -61,6 +69,21 @@ class MusicPlayer {
   error = $state<string | null>(null)
   /** Tracce il cui file non si trova. */
   missing = $state<ReadonlySet<string>>(new Set())
+  /**
+   * CD come sorgente. Solo in memoria: la playlist del CD è temporanea, e a ogni
+   * apertura del programma si riparte da quella locale.
+   */
+  cdMode = $state<CdMode>('off')
+  /** Cosa risulta dall'ultima ricerca del disco (per dire all'operatore cosa manca). */
+  cdState = $state<CdScan['state'] | 'searching'>('searching')
+  cdDrive = $state<string | null>(null)
+  cdTracks = $state<MusicTrack[]>([])
+  /** Perché si è tornati alla playlist locale, finché l'operatore non lo vede. */
+  cdNotice = $state<string | null>(null)
+  private cdSignature = ''
+  private cdOrder: { lastId: string | null; played: string[] } = { lastId: null, played: [] }
+  private cdTimer: ReturnType<typeof setInterval> | undefined
+  private cdBusy = false
 
   private el: SinkAudio | null = null
   private objectUrl: string | null = null
@@ -90,6 +113,28 @@ class MusicPlayer {
     void this.check()
   }
 
+  /** Le tracce da suonare adesso: quelle del CD, se è lui la sorgente, altrimenti la playlist locale. */
+  get playlist(): MusicTrack[] {
+    return this.cdMode === 'active' ? this.cdTracks : this.settings.tracks
+  }
+
+  /** Il CD si può usare solo nel programma per Windows. */
+  get cdSupported(): boolean {
+    return !!desktop?.cdScan
+  }
+
+  /** Ordine casuale in corso: quello del CD è separato e non tocca la playlist locale. */
+  private get ordering(): { lastId: string | null; played: string[] } {
+    return this.cdMode === 'active'
+      ? this.cdOrder
+      : { lastId: this.settings.lastId, played: this.settings.played }
+  }
+
+  private setOrdering(lastId: string | null, played: string[]) {
+    if (this.cdMode === 'active') this.cdOrder = { lastId, played }
+    else this.update({ lastId, played })
+  }
+
   /** La musica è in corso o sta per partire: serve alla scheda per accendersi subito. */
   get active(): boolean {
     return this.pending || (!!this.current && !this.paused)
@@ -114,11 +159,13 @@ class MusicPlayer {
     const paths = tracks.flatMap((t) => (t.path ? [t.path] : []))
     const found = desktop && paths.length ? await desktop.checkFiles(paths).catch(() => []) : []
     const reachable = new Set(paths.filter((_, i) => found[i]))
-    this.missing = new Set(
-      tracks
+    this.missing = new Set([
+      // Le tracce del CD non sono file della playlist: restano segnate finché dura il disco.
+      ...[...this.missing].filter(isCdTrackId),
+      ...tracks
         .filter((t) => (t.path ? !reachable.has(t.path) : !this.sessionFiles.has(t.id)))
         .map((t) => t.id),
-    )
+    ])
   }
 
   /**
@@ -133,7 +180,7 @@ class MusicPlayer {
       this.resume()
       return
     }
-    if (!this.settings.enabled || !this.settings.tracks.length) return
+    if (!this.settings.enabled || !this.playlist.length) return
     const delay = event === 'pause' ? PAUSE_DELAY_MS : Math.min(waitMs, MAX_WAIT_MS)
     this.pending = true
     this.waiting = setTimeout(() => {
@@ -187,7 +234,7 @@ class MusicPlayer {
 
   /** Avvio a mano (scheda Musica), per esempio nell'attesa prima della partita. */
   play() {
-    if (!this.settings.enabled || !this.settings.tracks.length) return
+    if (!this.settings.enabled || !this.playlist.length) return
     audio.unlock()
     this.cancelWait()
     if (this.paused) void this.unpause()
@@ -196,7 +243,7 @@ class MusicPlayer {
 
   /** Suona proprio questa traccia, anche se è già stata suonata in questo giro. */
   async playTrack(id: string) {
-    const track = this.settings.tracks.find((t) => t.id === id)
+    const track = this.playlist.find((t) => t.id === id)
     if (!track || !this.settings.enabled) return
     audio.unlock()
     this.cancelWait()
@@ -208,8 +255,8 @@ class MusicPlayer {
     clearInterval(this.fade)
     this.level = 0
     this.applyVolume()
-    const { played } = this.settings
-    this.update({ lastId: id, played: played.includes(id) ? played : [...played, id] })
+    const { played } = this.ordering
+    this.setOrdering(id, played.includes(id) ? played : [...played, id])
     if (await this.startTrack(track)) {
       if (token === this.token) this.fadeTo(1, FADE_IN_MS)
       return
@@ -231,6 +278,7 @@ class MusicPlayer {
     this.halt()
     // Tabula rasa: la nuova partita sceglie a caso tra tutte, senza tener conto delle già suonate.
     this.update({ lastId: null, played: [] })
+    this.cdOrder = { lastId: null, played: [] }
   }
 
   /** Ferma subito, senza dissolvenza. La traccia interrotta non verrà ripresa. */
@@ -253,12 +301,12 @@ class MusicPlayer {
   /** Fa partire la traccia successiva; se una non si riesce a suonare passa all'altra. */
   private async playNext(): Promise<boolean> {
     const token = ++this.token
-    for (let i = 0; i < this.settings.tracks.length; i++) {
-      const next = pickNext(this.settings, this.missing)
-      const track = this.settings.tracks.find((t) => t.id === next?.id)
+    for (let i = 0; i < this.playlist.length; i++) {
+      const next = pickNext({ tracks: this.playlist, ...this.ordering }, this.missing)
+      const track = this.playlist.find((t) => t.id === next?.id)
       if (!next || !track) break
       // Si segna subito: anche se viene interrotta, la prossima volta se ne sente un'altra.
-      this.update({ lastId: next.id, played: next.played })
+      this.setOrdering(next.id, next.played)
       const ok = await this.startTrack(track)
       if (token !== this.token) return false
       if (ok) return true
@@ -271,10 +319,11 @@ class MusicPlayer {
 
   private async startTrack(track: MusicTrack): Promise<boolean> {
     const file = this.sessionFiles.get(track.id)
-    if (!track.path && !file) return false
+    if (!track.url && !track.path && !file) return false
     const el = this.ensureElement()
     this.releaseUrl()
-    if (track.path) el.src = `tabellone-audio://file/${encodeURIComponent(track.path)}`
+    if (track.url) el.src = track.url
+    else if (track.path) el.src = `tabellone-audio://file/${encodeURIComponent(track.path)}`
     else el.src = this.objectUrl = URL.createObjectURL(file!)
     this.starting = true
     try {
@@ -297,6 +346,8 @@ class MusicPlayer {
       if (this.starting || !this.current) return
       this.missing = new Set([...this.missing, this.current.id])
       void this.playNext()
+      // Un CD che smette di rispondere di solito è stato tolto: si controlla subito.
+      if (this.cdMode === 'active') void this.pollCd()
     }
     this.el = el
     this.applyVolume()
@@ -353,6 +404,78 @@ class MusicPlayer {
     this.el.setSinkId(id).catch(() => {
       // Uscita non disponibile: l'errore lo mostrano già le impostazioni audio.
     })
+  }
+
+  /** L'operatore sceglie il CD come sorgente: appena c'è un disco con musica, le sue tracce sono la playlist. */
+  useCd() {
+    if (!this.cdSupported || this.cdMode !== 'off') return
+    this.cdNotice = null
+    this.cdState = 'searching'
+    this.cdMode = 'waiting'
+    clearInterval(this.cdTimer)
+    this.cdTimer = setInterval(() => void this.pollCd(), CD_POLL_MS)
+    void this.pollCd()
+  }
+
+  /** Torna alla playlist locale (scelta dell'operatore). */
+  useLocal() {
+    this.leaveCd(null)
+  }
+
+  /** Guarda il lettore: disco arrivato, cambiato o sparito. */
+  async pollCd() {
+    if (this.cdMode === 'off' || this.cdBusy || !desktop?.cdScan) return
+    this.cdBusy = true
+    let scan: CdScan
+    try {
+      scan = await desktop.cdScan()
+    } catch {
+      scan = { state: 'unreadable' }
+    } finally {
+      this.cdBusy = false
+    }
+    // Nel frattempo l'operatore può aver cambiato idea.
+    if ((this.cdMode as CdMode) === 'off') return
+    if (scan.state !== 'ok') {
+      if (this.cdMode === 'active')
+        this.leaveCd(t('Il CD non è più disponibile: si torna alla playlist locale.'))
+      else this.cdState = scan.state
+      return
+    }
+    this.cdState = 'ok'
+    if (this.cdMode === 'active' && scan.signature === this.cdSignature) return
+    // Disco nuovo (o cambiato): le sue tracce diventano la playlist temporanea.
+    const wasPlaying = !!this.current && !this.paused
+    this.cancelWait()
+    this.halt()
+    this.cdSignature = scan.signature
+    this.cdDrive = scan.drive
+    this.cdTracks = cdPlaylist(scan, (n) => t('Traccia {n}', { n }))
+    this.cdOrder = { lastId: null, played: [] }
+    this.missing = new Set([...this.missing].filter((id) => !isCdTrackId(id)))
+    this.cdMode = 'active'
+    this.error = null
+    if (wasPlaying) void this.begin()
+  }
+
+  /** Il CD non serve più (tolto, illeggibile o scelta dell'operatore): si riprende la playlist locale. */
+  private leaveCd(notice: string | null) {
+    if (this.cdMode === 'off') return
+    const wasActive = this.cdMode === 'active'
+    const wasPlaying = wasActive && !!this.current && !this.paused
+    clearInterval(this.cdTimer)
+    this.cancelWait()
+    if (wasActive) this.halt()
+    this.cdMode = 'off'
+    this.cdTracks = []
+    this.cdDrive = null
+    this.cdSignature = ''
+    this.cdOrder = { lastId: null, played: [] }
+    this.missing = new Set([...this.missing].filter((id) => !isCdTrackId(id)))
+    this.error = null
+    this.cdNotice = notice
+    // Se la musica stava suonando non deve smettere: continua con la playlist locale.
+    if (wasPlaying && this.settings.tracks.length) void this.begin()
   }
 
   /** Aggiunge i riferimenti ai file. Restituisce quanti ne ha presi e quali ha scartato. */

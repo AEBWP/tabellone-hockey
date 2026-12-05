@@ -19,7 +19,20 @@
 
   const playing = $derived(!!music.current && !music.paused)
   const canPlay = $derived(
-    music.settings.enabled && music.settings.tracks.length > 0 && !clockRunning && !playing,
+    music.settings.enabled && music.playlist.length > 0 && !clockRunning && !playing,
+  )
+  const cdActive = $derived(music.cdMode === 'active')
+  const cdWaitText = $derived(
+    {
+      searching: t('Cerco il CD…'),
+      noDrive: t('Non trovo nessun lettore CD in questo computer.'),
+      none: t(
+        'Inserisci un CD nel lettore: appena è pronto, le sue canzoni diventano la playlist.',
+      ),
+      unreadable: t('Il disco nel lettore non si riesce a leggere, oppure non ha musica.'),
+      unsupported: t('Il CD si può usare solo nel programma per Windows.'),
+      ok: t('Cerco il CD…'),
+    }[music.cdState],
   )
 
   let trackInput: HTMLInputElement
@@ -146,28 +159,60 @@
       <strong class="value">{music.settings.volume}%</strong>
     </div>
 
-    <div
-      class="dropzone"
-      class:dragging
-      role="group"
-      aria-label={t('Tracce audio')}
-      ondragover={(e) => {
-        e.preventDefault()
-        dragging = true
-      }}
-      ondragleave={() => (dragging = false)}
-      ondrop={onDrop}
-    >
-      <span>{t('Trascina qui i file audio, oppure')}</span>
-      <button type="button" class="btn btn-sm" disabled={adding} onclick={() => trackInput.click()}
-        >{adding ? t('Carico…') : t('Scegli file…')}</button
-      >
-    </div>
-    {#if addResult}<p class="muted add-result" role="status">{addResult}</p>{/if}
+    {#if music.cdSupported}
+      <div class="source">
+        {#if music.cdMode === 'off'}
+          <button type="button" class="btn" onclick={() => music.useCd()}
+            >💿 {t('Usa un CD')}</button
+          >
+        {:else}
+          <button type="button" class="btn" onclick={() => music.useLocal()}
+            >↩ {t('Torna alla playlist locale')}</button
+          >
+        {/if}
+        {#if music.cdMode === 'waiting'}
+          <span class="muted" role="status">{cdWaitText}</span>
+        {:else if cdActive}
+          <span class="muted" role="status"
+            >{t(
+              'Playlist temporanea dal CD ({drive}:): al posto di quella locale finché il disco c’è.',
+              {
+                drive: music.cdDrive ?? '',
+              },
+            )}</span
+          >
+        {/if}
+      </div>
+      {#if music.cdNotice}<p class="warn" role="status">{music.cdNotice}</p>{/if}
+    {/if}
 
-    {#if music.settings.tracks.length}
+    {#if !cdActive}
+      <div
+        class="dropzone"
+        class:dragging
+        role="group"
+        aria-label={t('Tracce audio')}
+        ondragover={(e) => {
+          e.preventDefault()
+          dragging = true
+        }}
+        ondragleave={() => (dragging = false)}
+        ondrop={onDrop}
+      >
+        <span>{t('Trascina qui i file audio, oppure')}</span>
+        <button
+          type="button"
+          class="btn btn-sm"
+          disabled={adding}
+          onclick={() => trackInput.click()}>{adding ? t('Carico…') : t('Scegli file…')}</button
+        >
+      </div>
+      {#if addResult}<p class="muted add-result" role="status">{addResult}</p>{/if}
+    {/if}
+
+    {#if music.playlist.length}
       <ol class="tracks">
-        {#each music.settings.tracks as track, i (track.id)}
+        {#each music.playlist as track, i (track.id)}
           {@const missing = music.missing.has(track.id)}
           <li class:missing class:playing={music.current?.id === track.id}>
             {#if missing}
@@ -195,13 +240,15 @@
                 aria-label={t('Suona questa traccia')}
                 onclick={() => void music.playTrack(track.id)}>▶</button
               >
-              <button
-                type="button"
-                class="btn btn-sm"
-                title={t('Togli dalla playlist')}
-                aria-label={t('Togli dalla playlist')}
-                onclick={() => music.remove(track.id)}>✕</button
-              >
+              {#if !cdActive}
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  title={t('Togli dalla playlist')}
+                  aria-label={t('Togli dalla playlist')}
+                  onclick={() => music.remove(track.id)}>✕</button
+                >
+              {/if}
             </div>
           </li>
         {/each}
@@ -265,6 +312,14 @@
     display: flex;
     flex: none;
     gap: 0.4rem;
+  }
+
+  .source {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem 1rem;
+    margin-top: 0.75rem;
   }
 
   .off-toggle {
