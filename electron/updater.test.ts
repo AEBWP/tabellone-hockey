@@ -2,7 +2,7 @@ import { createRequire } from 'node:module'
 import { describe, expect, it } from 'vitest'
 
 const require = createRequire(import.meta.url)
-const { errorKind, localFeed, shortDetail } = require('./updater.cjs')
+const { errorKind, localFeed, shortDetail, withTimeout } = require('./updater.cjs')
 
 describe('aggiornamento del programma', () => {
   it('riconosce la mancanza di internet', () => {
@@ -33,5 +33,16 @@ describe('aggiornamento del programma', () => {
     expect(localFeed('file:///C:/x')).toBeNull()
     expect(localFeed('non valido')).toBeNull()
     expect(localFeed(undefined)).toBeNull()
+  })
+
+  it('una richiesta appesa (wifi senza internet) scade e conta come rete assente', async () => {
+    const appesa = new Promise<never>(() => {})
+    const errore = await withTimeout(appesa, 20).catch((e: Error) => e)
+    expect(errore).toBeInstanceOf(Error)
+    expect(errorKind((errore as Error).message, 'check')).toBe('offline')
+  })
+
+  it('una risposta in tempo passa invariata', async () => {
+    await expect(withTimeout(Promise.resolve(42), 1000)).resolves.toBe(42)
   })
 })

@@ -8,13 +8,35 @@
 // - Partita, squadre e impostazioni sono nella cartella dei dati dell'utente:
 //   l'installazione non le tocca.
 //
-// La libreria electron-updater si carica solo al primo controllo, un attimo
-// dopo l'apertura delle finestre, per non rallentare l'avvio.
+// L'avvio non dipende mai dalla rete: il primo controllo parte solo dopo che la
+// prima finestra vera è visibile, la libreria electron-updater si carica in quel
+// momento, e ogni controllo ha un tempo massimo. Su un wifi senza internet le
+// richieste possono restare appese senza mai fallire: senza tempo massimo lo stato
+// resterebbe "controllo in corso" fino alla chiusura del programma.
 
 const { app } = require('electron')
 
-const FIRST_CHECK_MS = 1_000
+const FIRST_CHECK_MS = 4_000
 const CHECK_EVERY_MS = 6 * 60 * 60 * 1000
+/** Tempo massimo di un controllo: oltre, si considera la rete assente. */
+const CHECK_TIMEOUT_MS = 20_000
+
+/**
+ * Attende la promessa al massimo `ms`; poi rifiuta con un errore di rete.
+ * La richiesta sotto non si può annullare: il suo esito tardivo viene ignorato.
+ * @template T
+ * @param {Promise<T>} promise
+ * @param {number} ms
+ * @returns {Promise<T>}
+ */
+function withTimeout(promise, ms) {
+  /** @type {ReturnType<typeof setTimeout>} */
+  let timer
+  const limit = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error('ETIMEDOUT: nessuna risposta dalla rete')), ms)
+  })
+  return Promise.race([promise, limit]).finally(() => clearTimeout(timer))
+}
 
 /**
  * @typedef {'unsupported' | 'idle' | 'checking' | 'none' | 'available' | 'downloading' | 'installing' | 'error'} UpdateStatus
@@ -123,7 +145,7 @@ function createUpdater({ send, beforeInstall, enabled }) {
     const keepVersion = state.status === 'available' ? state.version : undefined
     set({ status: 'checking', error: undefined, detail: undefined })
     try {
-      const result = await load().checkForUpdates()
+      const result = await withTimeout(load().checkForUpdates(), CHECK_TIMEOUT_MS)
       if (result?.isUpdateAvailable) {
         set(
           { status: 'available', version: result.updateInfo.version, checkedAt: Date.now() },
@@ -177,4 +199,4 @@ function createUpdater({ send, beforeInstall, enabled }) {
   return { start, check, install, getState: () => state }
 }
 
-module.exports = { createUpdater, errorKind, localFeed, shortDetail }
+module.exports = { createUpdater, errorKind, localFeed, shortDetail, withTimeout }
