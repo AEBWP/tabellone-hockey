@@ -134,7 +134,10 @@ class Streaming {
 
   private async request(path: string, init: RequestInit = {}): Promise<Response> {
     try {
+      // Tempo massimo: su un wifi senza internet la richiesta potrebbe restare
+      // appesa e bloccare per sempre gli invii successivi.
       return await fetch(this.url(path), {
+        signal: AbortSignal.timeout(20_000),
         ...init,
         headers: { Authorization: `Bearer ${this.settings.key}`, ...init.headers },
       })

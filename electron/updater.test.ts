@@ -35,11 +35,14 @@ describe('aggiornamento del programma', () => {
     expect(localFeed(undefined)).toBeNull()
   })
 
-  it('un controllo senza risposta (Wi-Fi senza internet) fallisce come rete assente', async () => {
-    const never = new Promise(() => {})
-    const error = await withTimeout(never, 20).catch((e: Error) => e)
-    expect(error).toBeInstanceOf(Error)
-    expect(errorKind((error as Error).message, 'check')).toBe('offline')
-    await expect(withTimeout(Promise.resolve(7), 20)).resolves.toBe(7)
+  it('una richiesta appesa (wifi senza internet) scade e conta come rete assente', async () => {
+    const appesa = new Promise<never>(() => {})
+    const errore = await withTimeout(appesa, 20).catch((e: Error) => e)
+    expect(errore).toBeInstanceOf(Error)
+    expect(errorKind((errore as Error).message, 'check')).toBe('offline')
+  })
+
+  it('una risposta in tempo passa invariata', async () => {
+    await expect(withTimeout(Promise.resolve(42), 1000)).resolves.toBe(42)
   })
 })

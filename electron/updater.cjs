@@ -8,19 +8,35 @@
 // - Partita, squadre e impostazioni sono nella cartella dei dati dell'utente:
 //   l'installazione non le tocca.
 //
-// La libreria electron-updater si carica solo al primo controllo, un attimo
-// dopo l'apertura delle finestre, per non rallentare l'avvio.
+// L'avvio non dipende mai dalla rete: il primo controllo parte solo dopo che la
+// prima finestra vera è visibile, la libreria electron-updater si carica in quel
+// momento, e ogni controllo ha un tempo massimo. Su un wifi senza internet le
+// richieste possono restare appese senza mai fallire: senza tempo massimo lo stato
+// resterebbe "controllo in corso" fino alla chiusura del programma.
 
 const { app } = require('electron')
 
-const FIRST_CHECK_MS = 1_000
+const FIRST_CHECK_MS = 4_000
 const CHECK_EVERY_MS = 6 * 60 * 60 * 1000
+/** Tempo massimo di un controllo: oltre, si considera la rete assente. */
+const CHECK_TIMEOUT_MS = 20_000
+
 /**
- * Un Wi-Fi collegato ma senza internet (o con pagina di accesso) può lasciare la
- * richiesta appesa a lungo: dopo questo tempo il controllo si considera fallito
- * (rete assente) e il programma riprova al giro successivo.
+ * Attende la promessa al massimo `ms`; poi rifiuta con un errore di rete.
+ * La richiesta sotto non si può annullare: il suo esito tardivo viene ignorato.
+ * @template T
+ * @param {Promise<T>} promise
+ * @param {number} ms
+ * @returns {Promise<T>}
  */
-const CHECK_TIMEOUT_MS = 30_000
+function withTimeout(promise, ms) {
+  /** @type {ReturnType<typeof setTimeout>} */
+  let timer
+  const limit = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error('ETIMEDOUT: nessuna risposta dalla rete')), ms)
+  })
+  return Promise.race([promise, limit]).finally(() => clearTimeout(timer))
+}
 
 /**
  * @typedef {'unsupported' | 'idle' | 'checking' | 'none' | 'available' | 'downloading' | 'installing' | 'error'} UpdateStatus
@@ -36,22 +52,6 @@ const CHECK_TIMEOUT_MS = 30_000
  *   checkedAt?: number,
  * }} UpdateState
  */
-
-/**
- * Rifiuta con ETIMEDOUT se la promessa non finisce in tempo.
- * @template T
- * @param {Promise<T>} promise
- * @param {number} ms
- * @returns {Promise<T>}
- */
-function withTimeout(promise, ms) {
-  /** @type {ReturnType<typeof setTimeout> | undefined} */
-  let timer
-  const timeout = new Promise((_resolve, reject) => {
-    timer = setTimeout(() => reject(new Error('ETIMEDOUT: nessuna risposta dal server')), ms)
-  })
-  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer))
-}
 
 /**
  * Tipo di errore, per un messaggio comprensibile nella console.
